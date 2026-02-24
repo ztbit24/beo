@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Orosházi Beosztás Kezelő</title>
+    <!-- PWA Manifest -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#2563eb">
+    <!-- Külső könyvtárak -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+    <!-- Lucide ikonok -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body class="bg-slate-50">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // Ide illesztettük be a korábbi React kódot
+        const { useState, useEffect, useRef } = React;
+        
+        // Lucide ikon komponens wrapper
+        const Icon = ({ name, size = 24, className = "" }) => {
+            const iconRef = useRef(null);
+            useEffect(() => {
+                if (iconRef.current) {
+                    const icon = lucide.icons[name];
+                    if (icon) {
+                        const svg = lucide.createIcons({
+                            icons: { [name]: icon },
+                            attrs: { size, class: className }
+                        });
+                    }
+                }
+            }, [name, size, className]);
+            return <i ref={iconRef} data-lucide={name} className={className}></i>;
+        };
+
+        const MODEL_NAME = "gemini-2.5-flash-preview-09-2025";
+        const apiKey = ""; 
+
+        function App() {
+            const [file, setFile] = useState(null);
+            const [workbook, setWorkbook] = useState(null);
+            const [sheetNames, setSheetNames] = useState([]);
+            const [selectedSheet, setSelectedSheet] = useState("");
+            const [loading, setLoading] = useState(false);
+            const [loadingStep, setLoadingStep] = useState("");
+            const [error, setError] = useState(null);
+            const [extractedData, setExtractedData] = useState([]);
+            const [selectedPerson, setSelectedPerson] = useState("");
+            const [people, setPeople] = useState([]);
+            const [status, setStatus] = useState("");
+            const [showInstallBtn, setShowInstallBtn] = useState(false);
+            const [deferredPrompt, setDeferredPrompt] = useState(null);
+
+            const fileInputRef = useRef(null);
+
+            useEffect(() => {
+                if ('serviceWorker' in navigator) {
+                    window.addEventListener('load', () => {
+                        navigator.serviceWorker.register('./service-worker.js');
+                    });
+                }
+                window.addEventListener('beforeinstallprompt', (e) => {
+                    e.preventDefault();
+                    setDeferredPrompt(e);
+                    setShowInstallBtn(true);
+                });
+            }, []);
+
+            useEffect(() => {
+                if (extractedData.length > 0) {
+                    const uniquePeople = [...new Set(extractedData.map(item => item.person))].sort();
+                    setPeople(uniquePeople);
+                    if (!uniquePeople.includes(selectedPerson)) setSelectedPerson("");
+                }
+            }, [extractedData]);
+
+            useEffect(() => {
+                if (workbook && selectedSheet) {
+                    processSheet(workbook, selectedSheet);
+                }
+            }, [selectedSheet]);
+
+            const handleFile = async (e) => {
+                const f = e.target.files[0];
+                if (!f) return;
+                setFile(f);
+                setLoading(true);
+                const isExcel = f.name.match(/\.(xlsx|xls|csv)$/i);
+                try {
+                    if (isExcel) {
+                        setLoadingStep("Excel beolvasása...");
+                        const reader = new FileReader();
+                        reader.onload = (ev) => {
+                            const data = new Uint8Array(ev.target.result);
+                            const wb = XLSX.read(data, { type: 'array' });
+                            setWorkbook(wb);
+                            setSheetNames(wb.SheetNames);
+                            setSelectedSheet(wb.SheetNames[0]);
+                            setLoading(false);
+                        };
+                        reader.readAsArrayBuffer(f);
+                    } else {
+                        setLoadingStep("AI elemzés...");
+                        // Itt hívnád az AI-t kép esetén...
+                        setLoading(false);
+                    }
+                } catch (err) { setError("Hiba!"); setLoading(false); }
+            };
+
+            const processSheet = (wb, name) => {
+                const sheet = wb.Sheets[name];
+                const json = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+                let year = 2026, month = 1, headerRowIdx = -1;
+                const rows = [];
+
+                json.forEach((row, idx) => {
+                    const rowStr = row.join(' ').toLowerCase();
+                    if (rowStr.includes("202")) {
+                        const match = rowStr.match(/(\d{4})\.?\s*([a-záéíóöőuúüű]+)/);
+                        if (match) {
+                            year = parseInt(match[1]);
+                            const months = ["január", "február", "március", "április", "május", "június", "július", "augusztus", "szeptember", "október", "november", "december"];
+                            const mIdx = months.indexOf(match[2].toLowerCase());
+                            if (mIdx !== -1) month = mIdx + 1;
+                        }
+                    }
+                    if (row.some(cell => String(cell).includes("Név"))) headerRowIdx = idx;
+                });
+
+                if (headerRowIdx !== -1) {
+                    const header = json[headerRowIdx];
+                    for (let i = headerRowIdx + 1; i < json.length; i++) {
+                        const row = json[i];
+                        const personName = String(row[1] || "").trim();
+                        if (personName.length < 3 || personName.toLowerCase().includes("össz")) continue;
+                        header.forEach((cell, colIdx) => {
+                            const dayMatch = String(cell).match(/^(\d+)\.?$/);
+                            if (dayMatch) {
+                                const day = parseInt(dayMatch[1]);
+                                const code = String(row[colIdx] || "").trim().toLowerCase();
+                                if (code && code !== 'x') {
+                                    rows.push(createShift(personName, year, month, day, code));
+                                }
+                            }
+                        });
+                    }
+                }
+                setExtractedData(rows);
+            };
+
+            const createShift = (person, y, m, d, code) => {
+                const date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                let start = "07:00", end = "19:00", note = "Műszak", color = "blue";
+                if (code === "17") { start = "07:00"; end = "23:59"; note = "24h (1. rész)"; color = "purple"; }
+                else if (code === "7") { start = "00:00"; end = "07:00"; note = "Befejezés (0-07)"; color = "indigo"; }
+                else if (code === "5") { start = "19:00"; end = "23:59"; note = "Éjszakás (19-24)"; color = "indigo"; }
+                else if (code === "12") { note = "12h műszak"; color = "emerald"; }
+                return { person, date, startTime: start, endTime: end, note, color };
+            };
+
+            const getCalendarLink = (e) => {
+                const datePlain = e.date.replace(/-/g, "");
+                let endDay = datePlain;
+                if (e.endTime === "23:59") {
+                    const dt = new Date(e.date);
+                    dt.setDate(dt.getDate() + 1);
+                    endDay = dt.toISOString().split('T')[0].replace(/-/g, "");
+                }
+                return `https://www.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(e.note)}&dates=${datePlain}T${e.startTime.replace(/:/g, "")}00/${endDay}T${e.endTime.replace(/:/g, "") === "2359" ? "0000" : e.endTime.replace(/:/g, "")}00`;
+            };
+
+            const filtered = extractedData.filter(i => !selectedPerson || i.person === selectedPerson);
+
+            return (
+                <div className="min-h-screen pb-20 p-4 max-w-md mx-auto">
+                    {showInstallBtn && (
+                        <div className="bg-blue-600 text-white p-4 rounded-2xl mb-6 shadow-lg flex justify-between items-center">
+                            <span className="text-xs font-bold">Telepítsd a főképernyőre!</span>
+                            <button onClick={() => deferredPrompt.prompt()} className="bg-white text-blue-600 px-3 py-1 rounded-lg text-xs font-bold">Telepítés</button>
+                        </div>
+                    )}
+                    <header className="bg-white rounded-3xl p-6 shadow-sm mb-6 text-center border-b-4 border-blue-500">
+                        <h1 className="text-xl font-black text-slate-800 uppercase tracking-tight">OH Beosztás</h1>
+                    </header>
+                    <div className="bg-white rounded-2xl p-6 border-2 border-dashed border-slate-300 text-center cursor-pointer" onClick={() => fileInputRef.current.click()}>
+                        <input type="file" className="hidden" ref={fileInputRef} onChange={handleFile} />
+                        {loading ? <div className="text-blue-600 font-bold">{loadingStep}</div> : <div><p className="font-bold">Beosztás feltöltése</p><p className="text-[10px] text-slate-400">Excel vagy fotó</p></div>}
+                    </div>
+                    {sheetNames.length > 0 && (
+                        <div className="mt-4 space-y-2">
+                            <select className="w-full p-3 rounded-xl bg-white border border-slate-200 font-bold" value={selectedSheet} onChange={e => setSelectedSheet(e.target.value)}>
+                                {sheetNames.map(n => <option key={n} value={n}>{n}</option>)}
+                            </select>
+                            <select className="w-full p-3 rounded-xl bg-white border border-slate-200 font-bold" value={selectedPerson} onChange={e => setSelectedPerson(e.target.value)}>
+                                <option value="">-- Válassz nevet --</option>
+                                {people.map(p => <option key={p} value={p}>{p}</option>)}
+                            </select>
+                        </div>
+                    )}
+                    <div className="mt-6 space-y-3">
+                        {filtered.map((e, i) => (
+                            <div key={i} className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 flex justify-between items-center">
+                                <div>
+                                    <div className="font-black text-sm">{e.date}</div>
+                                    <div className="text-[10px] text-slate-400 font-mono">{e.startTime}-{e.endTime}</div>
+                                    <div className="text-[9px] uppercase font-bold text-blue-600">{e.note}</div>
+                                </div>
+                                <a href={getCalendarLink(e)} target="_blank" className="bg-blue-600 text-white p-3 rounded-xl shadow-md">
+                                    <Icon name="ExternalLink" size={18} />
+                                </a>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
